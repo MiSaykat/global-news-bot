@@ -88,6 +88,9 @@ def fetch_channel_videos_oldest_first(cookies_path: str | None = None) -> list:
     ]
     if cookies_path:
         cmd.extend(["--cookies", cookies_path])
+    proxy = os.getenv("YT_PROXY", "").strip()
+    if proxy:
+        cmd.extend(["--proxy", proxy])
     cmd.append(CHANNEL_URL)
 
     try:
@@ -126,6 +129,7 @@ def download_video(video_info: dict, cookies_path: str | None = None) -> str | N
         return output_template
 
     python_exe = sys.executable
+    proxy = os.getenv("YT_PROXY", "").strip()
 
     if cookies_path:
         client_strategies = ["web,mweb", "tv,android", "ios"]
@@ -141,6 +145,8 @@ def download_video(video_info: dict, cookies_path: str | None = None) -> str | N
         ]
         if cookies_path:
             cmd.extend(["--cookies", cookies_path])
+        if proxy:
+            cmd.extend(["--proxy", proxy])
         cmd.extend(["-o", output_template, video_info["url"]])
 
         print(f"[*] Downloading with client strategy '{strategy}' (cookies={'yes' if cookies_path else 'no'}): {video_info['title']}...")
@@ -168,10 +174,10 @@ def format_clean_title(title: str) -> str:
     return formatted[:255]
 
 
-def get_dailymotion_access_token() -> str | None:
+def get_dailymotion_access_token() -> tuple[str | None, str]:
     """
-    Authenticates with Dailymotion API.
-    Tries Private API Key client_credentials first (requires only DM_API_KEY & DM_API_SECRET),
+    Authenticates with Dailymotion API and returns (access_token, api_base).
+    Tries Partner Private API Key client_credentials first (requires only DM_API_KEY & DM_API_SECRET),
     then falls back to password grant if DM_USERNAME & DM_PASSWORD are also configured.
     """
     api_key = os.getenv("DM_API_KEY", "").strip()
@@ -181,17 +187,16 @@ def get_dailymotion_access_token() -> str | None:
 
     if not api_key or not api_secret:
         print("[!] DM_API_KEY or DM_API_SECRET missing.")
-        return None
+        return None, ""
 
-    # 1. Try Private API Key client_credentials (no user password needed)
+    # 1. Try Partner Private API Key client_credentials (no user password needed)
     cc_endpoints = [
-        ("https://partner.api.dailymotion.com/oauth/v1/token", "manage_videos"),
-        ("https://api.dailymotion.com/oauth/token", "manage_videos"),
-        ("https://oauth2.dailymotion.com/v2/token", "manage_videos"),
+        ("https://partner.api.dailymotion.com/oauth/v1/token", "https://partner.api.dailymotion.com/rest", "manage_videos"),
+        ("https://api.dailymotion.com/oauth/token", "https://api.dailymotion.com", "manage_videos"),
     ]
-    for url, scope in cc_endpoints:
+    for token_url, api_base, scope in cc_endpoints:
         try:
-            res = requests.post(url, data={
+            res = requests.post(token_url, data={
                 "grant_type": "client_credentials",
                 "client_id": api_key,
                 "client_secret": api_secret,
@@ -199,12 +204,12 @@ def get_dailymotion_access_token() -> str | None:
             }, timeout=30)
             data = res.json()
             if data.get("access_token"):
-                print(f"[*] Authenticated via Private API Key (client_credentials) at {url}")
-                return data["access_token"]
+                print(f"[*] Authenticated via Private API Key (client_credentials) at {token_url}")
+                return data["access_token"], api_base
             else:
-                print(f"    [-] client_credentials at {url} returned: {data}")
+                print(f"    [-] client_credentials at {token_url} returned: {data}")
         except Exception as e:
-            print(f"    [-] client_credentials error at {url}: {e}")
+            print(f"    [-] client_credentials error at {token_url}: {e}")
 
     # 2. Fallback to password grant if DM_USERNAME and DM_PASSWORD are provided
     if username and password:
@@ -219,14 +224,12 @@ def get_dailymotion_access_token() -> str | None:
             }, timeout=30).json()
             if token_res.get("access_token"):
                 print("[*] Authenticated via password grant.")
-                return token_res["access_token"]
+                return token_res["access_token"], "https://api.dailymotion.com"
             print(f"[!] Dailymotion Password Grant Failed: {token_res}")
         except Exception as e:
             print(f"[!] Dailymotion Password Grant Exception: {e}")
-    else:
-        print("[!] DM_USERNAME / DM_PASSWORD not set for fallback password grant.")
 
-    return None
+    return None, ""
 
 
 def upload_to_dailymotion_title_only(file_path: str, title: str) -> bool:
@@ -235,7 +238,7 @@ def upload_to_dailymotion_title_only(file_path: str, title: str) -> bool:
     Description and Tags are omitted completely so channel account defaults apply.
     """
     print(f"[*] Authenticating with Dailymotion API for: {title}...")
-    access_token = get_dailymotion_access_token()
+    access_token, api_base = get_dailymotion_access_token()
     if not access_token:
         return False
 
@@ -243,10 +246,10 @@ def upload_to_dailymotion_title_only(file_path: str, title: str) -> bool:
         headers = {"Authorization": f"Bearer {access_token}"}
 
         # Step 2: Get Upload URL
-        upload_init = requests.get("https://api.dailymotion.com/file/upload", headers=headers, timeout=30).json()
+        upload_init = requests.get(f"{api_base}/file/upload", headers=headers, timeout=30).json()
         upload_url = upload_init.get("upload_url")
         if not upload_url:
-            print(f"[!] Failed to get upload URL: {upload_init}")
+            print(f"[!] Failed to get upload URL from {api_base}/file/upload: {upload_init}")
             return False
 
         # Step 3: Stream Video File
@@ -268,15 +271,21 @@ def upload_to_dailymotion_title_only(file_path: str, title: str) -> bool:
             "published": "true"
         }
 
-        publish_res = requests.post("https://api.dailymotion.com/me/videos", headers=headers, data=payload, timeout=30).json()
+        channel_id = os.getenv("DM_CHANNEL_ID", "x690tm").strip()
+        create_endpoints = [
+            f"{api_base}/me/videos",
+            f"{api_base}/user/{channel_id}/videos",
+        ]
+        for create_url in create_endpoints:
+            publish_res = requests.post(create_url, headers=headers, data=payload, timeout=30).json()
+            if "id" in publish_res:
+                dm_id = publish_res["id"]
+                print(f"[SUCCESS] Dailymotion Video Published: https://www.dailymotion.com/video/{dm_id}")
+                return True
+            else:
+                print(f"    [-] Create at {create_url} returned: {publish_res}")
 
-        if "id" in publish_res:
-            dm_id = publish_res["id"]
-            print(f"[SUCCESS] Dailymotion Video Published: https://www.dailymotion.com/video/{dm_id}")
-            return True
-        else:
-            print(f"[!] Dailymotion Publish Failed: {publish_res}")
-            return False
+        return False
 
     except Exception as e:
         print(f"[!] Dailymotion Exception: {e}")
@@ -292,11 +301,11 @@ def process_next_comedy_video():
 
     # Pre-flight check: verify Dailymotion authentication works before downloading
     print("[*] Verifying Dailymotion API credentials...")
-    dm_token_check = get_dailymotion_access_token()
+    dm_token_check, dm_api_base = get_dailymotion_access_token()
     if dm_token_check:
-        print("[OK] Dailymotion API authentication verified!")
+        print(f"[OK] Dailymotion API authentication verified! (Base: {dm_api_base})")
     else:
-        print("[!] Dailymotion API authentication failed! Check DM_API_KEY / DM_API_SECRET / DM_USERNAME / DM_PASSWORD.")
+        print("[!] Dailymotion API authentication failed! Check DM_API_KEY / DM_API_SECRET.")
 
     cookies_path = prepare_yt_cookies()
     if cookies_path:
