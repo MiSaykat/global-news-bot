@@ -5,5 +5,5 @@ pytz>=2024.1
 google-api-python-client>=2.100.0
 google-auth-oauthlib>=1.2.0
 google-auth-httplib2>=0.2.0
-yt-dlp>=2024.1.0
+yt-dlp[default]>=2026.12.6
 bgutil-ytdlp-pot-provider>=0.7.0
