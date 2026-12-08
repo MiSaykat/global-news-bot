@@ -2,17 +2,17 @@ name: Indian Peak-Hour Comedy Show Publisher (5 Daily)
 
 on:
   schedule:
-    # 03:30 UTC = 09:00 AM IST (সকাল ৯:০০)
-    # 08:00 UTC = 01:30 PM IST (দুপুর ১:৩০)
-    # 12:00 UTC = 05:30 PM IST (বিকাল ৫:৩০)
-    # 14:30 UTC = 08:00 PM IST (রাত ৮:০০)
-    # 16:15 UTC = 09:45 PM IST (রাত ৯:৪৫)
+    # 03:30 UTC = 09:00 AM IST (Morning Commute & Wakeup)
+    # 08:00 UTC = 01:30 PM IST (Lunch Break Leisure)
+    # 12:00 UTC = 05:30 PM IST (Evening Transition)
+    # 14:30 UTC = 08:00 PM IST (Prime Time 1 - Family Dinner)
+    # 16:15 UTC = 09:45 PM IST (Prime Time 2 - Night Binge Peak)
     - cron: '30 3 * * *'
     - cron: '0 8 * * *'
     - cron: '0 12 * * *'
     - cron: '30 14 * * *'
     - cron: '15 16 * * *'
-  workflow_dispatch: # যখন খুশি ১-ক্লিকে টেস্ট রান করার সুবিধা
+  workflow_dispatch: # Allows one-click manual run anytime
 
 jobs:
   publish_comedy_video:
@@ -29,6 +29,10 @@ jobs:
           python-version: '3.11'
           cache: 'pip'
 
+      - name: 🎬 Ensure FFmpeg is Installed
+        run: |
+          which ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+
       - name: 📦 Install Python Dependencies
         run: |
           pip install --upgrade pip
@@ -40,6 +44,7 @@ jobs:
           DM_API_SECRET: ${{ secrets.DM_API_SECRET }}
           DM_USERNAME: ${{ secrets.DM_USERNAME }}
           DM_PASSWORD: ${{ secrets.DM_PASSWORD }}
+          YT_COOKIES: ${{ secrets.YT_COOKIES }}
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
@@ -47,6 +52,7 @@ jobs:
           python comedy_manager.py
 
       - name: 📝 Commit & Push History Tracking
+        if: always()
         run: |
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
