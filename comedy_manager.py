@@ -121,7 +121,7 @@ def fetch_channel_videos_oldest_first(cookies_path: str | None = None) -> list:
 
 
 def download_video(video_info: dict, cookies_path: str | None = None) -> str | None:
-    """Downloads video in optimized 720p MP4 with bgutil POT provider / fallback clients and optional cookies."""
+    """Downloads video in optimized 720p MP4 using cookies, EJS JS runtime, and fallback clients."""
     vid = video_info["id"]
     output_template = os.path.join(TEMP_DIR, f"{vid}.mp4")
 
@@ -131,32 +131,41 @@ def download_video(video_info: dict, cookies_path: str | None = None) -> str | N
     python_exe = sys.executable
     proxy = os.getenv("YT_PROXY", "").strip()
 
+    strategies = []
     if cookies_path:
-        client_strategies = ["web,mweb", "tv,android", "ios"]
-    else:
-        client_strategies = ["mweb,web", "tv,android", "ios"]
+        strategies.extend([
+            ("cookies+default", ["--cookies", cookies_path]),
+            ("cookies+web_safari", ["--cookies", cookies_path, "--extractor-args", "youtube:player_client=web_safari"]),
+            ("cookies+web", ["--cookies", cookies_path, "--extractor-args", "youtube:player_client=web"]),
+            ("cookies+tv_embedded", ["--cookies", cookies_path, "--extractor-args", "youtube:player_client=tv,web_embedded"]),
+        ])
+    strategies.extend([
+        ("visionos", ["--extractor-args", "youtube:player_client=visionos"]),
+        ("default+pot", []),
+    ])
 
-    for strategy in client_strategies:
+    for label, extra_args in strategies:
         cmd = [
             python_exe, "-m", "yt_dlp",
-            "--extractor-args", f"youtube:player_client={strategy}",
-            "-f", "bestvideo[height<=720]+bestaudio/best[height<=720]/18/best",
+            "--js-runtimes", "node",
+            "--remote-components", "ejs:github",
+            "-f", "bestvideo[height<=720]+bestaudio/best[height<=720]/best[ext=mp4]/best",
             "--merge-output-format", "mp4",
         ]
-        if cookies_path:
-            cmd.extend(["--cookies", cookies_path])
+        cmd.extend(extra_args)
         if proxy:
             cmd.extend(["--proxy", proxy])
         cmd.extend(["-o", output_template, video_info["url"]])
 
-        print(f"[*] Downloading with client strategy '{strategy}' (cookies={'yes' if cookies_path else 'no'}): {video_info['title']}...")
+        print(f"[*] Downloading with strategy '{label}': {video_info['title']}...")
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
         if os.path.exists(output_template) and os.path.getsize(output_template) > 1024:
             size_mb = os.path.getsize(output_template) / (1024 * 1024)
-            print(f"    [OK] Downloaded successfully: {size_mb:.1f} MB")
+            print(f"    [OK] Downloaded successfully via '{label}': {size_mb:.1f} MB")
             return output_template
         else:
-            print(f"    [-] Strategy '{strategy}' failed: {res.stderr[:250]}")
+            err_tail = (res.stderr or res.stdout or "")[-350:].strip()
+            print(f"    [-] Strategy '{label}' failed: {err_tail}")
 
     return None
 
