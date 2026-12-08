@@ -149,7 +149,10 @@ def download_video(video_info: dict, cookies_path: str | None = None) -> str | N
             python_exe, "-m", "yt_dlp",
             "--js-runtimes", "node",
             "--remote-components", "ejs:github",
-            "-f", "bestvideo[height<=720]+bestaudio/best[height<=720]/best[ext=mp4]/best",
+            "--concurrent-fragments", "8",
+            "--newline",
+            "--progress-delta", "15",
+            "-f", "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best[ext=mp4]/best",
             "--merge-output-format", "mp4",
         ]
         cmd.extend(extra_args)
@@ -157,15 +160,19 @@ def download_video(video_info: dict, cookies_path: str | None = None) -> str | N
             cmd.extend(["--proxy", proxy])
         cmd.extend(["-o", output_template, video_info["url"]])
 
-        print(f"[*] Downloading with strategy '{label}': {video_info['title']}...")
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
-        if os.path.exists(output_template) and os.path.getsize(output_template) > 1024:
-            size_mb = os.path.getsize(output_template) / (1024 * 1024)
-            print(f"    [OK] Downloaded successfully via '{label}': {size_mb:.1f} MB")
-            return output_template
-        else:
-            err_tail = (res.stderr or res.stdout or "")[-350:].strip()
-            print(f"    [-] Strategy '{label}' failed: {err_tail}")
+        print(f"[*] Downloading with strategy '{label}': {video_info['title']}...", flush=True)
+        try:
+            res = subprocess.run(cmd, timeout=1200)
+            if res.returncode == 0 and os.path.exists(output_template) and os.path.getsize(output_template) > 1024:
+                size_mb = os.path.getsize(output_template) / (1024 * 1024)
+                print(f"    [OK] Downloaded successfully via '{label}': {size_mb:.1f} MB", flush=True)
+                return output_template
+            else:
+                print(f"    [-] Strategy '{label}' exited with code {res.returncode}", flush=True)
+        except subprocess.TimeoutExpired:
+            print(f"    [-] Strategy '{label}' timed out after 1200s", flush=True)
+        except Exception as e:
+            print(f"    [-] Strategy '{label}' error: {e}", flush=True)
 
     return None
 
@@ -265,7 +272,7 @@ def upload_to_dailymotion_title_only(file_path: str, title: str) -> bool:
         file_size_mb = os.path.getsize(file_path) / (1024 * 1024)
         print(f"[*] Uploading video binary to Dailymotion ({file_size_mb:.1f} MB)...")
         with open(file_path, "rb") as f:
-            file_res = requests.post(upload_url, files={"file": f}, timeout=600).json()
+            file_res = requests.post(upload_url, files={"file": f}, timeout=900).json()
             hosted_url = file_res.get("url")
 
         if not hosted_url:
