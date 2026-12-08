@@ -118,7 +118,7 @@ def fetch_channel_videos_oldest_first(cookies_path: str | None = None) -> list:
 
 
 def download_video(video_info: dict, cookies_path: str | None = None) -> str | None:
-    """Downloads video in optimized 720p MP4 with fallback clients and optional cookies."""
+    """Downloads video in optimized 720p MP4 with bgutil POT provider / fallback clients and optional cookies."""
     vid = video_info["id"]
     output_template = os.path.join(TEMP_DIR, f"{vid}.mp4")
 
@@ -130,7 +130,7 @@ def download_video(video_info: dict, cookies_path: str | None = None) -> str | N
     if cookies_path:
         client_strategies = ["web,mweb", "tv,android", "ios"]
     else:
-        client_strategies = ["android,mweb", "tv", "ios,web"]
+        client_strategies = ["mweb,web", "tv,android", "ios"]
 
     for strategy in client_strategies:
         cmd = [
@@ -168,37 +168,78 @@ def format_clean_title(title: str) -> str:
     return formatted[:255]
 
 
+def get_dailymotion_access_token() -> str | None:
+    """
+    Authenticates with Dailymotion API.
+    Tries Private API Key client_credentials first (requires only DM_API_KEY & DM_API_SECRET),
+    then falls back to password grant if DM_USERNAME & DM_PASSWORD are also configured.
+    """
+    api_key = os.getenv("DM_API_KEY", "").strip()
+    api_secret = os.getenv("DM_API_SECRET", "").strip()
+    username = os.getenv("DM_USERNAME", "").strip()
+    password = os.getenv("DM_PASSWORD", "").strip()
+
+    if not api_key or not api_secret:
+        print("[!] DM_API_KEY or DM_API_SECRET missing.")
+        return None
+
+    # 1. Try Private API Key client_credentials (no user password needed)
+    cc_endpoints = [
+        ("https://partner.api.dailymotion.com/oauth/v1/token", "manage_videos"),
+        ("https://api.dailymotion.com/oauth/token", "manage_videos"),
+        ("https://oauth2.dailymotion.com/v2/token", "manage_videos"),
+    ]
+    for url, scope in cc_endpoints:
+        try:
+            res = requests.post(url, data={
+                "grant_type": "client_credentials",
+                "client_id": api_key,
+                "client_secret": api_secret,
+                "scope": scope
+            }, timeout=30)
+            data = res.json()
+            if data.get("access_token"):
+                print(f"[*] Authenticated via Private API Key (client_credentials) at {url}")
+                return data["access_token"]
+            else:
+                print(f"    [-] client_credentials at {url} returned: {data}")
+        except Exception as e:
+            print(f"    [-] client_credentials error at {url}: {e}")
+
+    # 2. Fallback to password grant if DM_USERNAME and DM_PASSWORD are provided
+    if username and password:
+        try:
+            token_res = requests.post("https://api.dailymotion.com/oauth/token", data={
+                "grant_type": "password",
+                "client_id": api_key,
+                "client_secret": api_secret,
+                "username": username,
+                "password": password,
+                "scope": "manage_videos"
+            }, timeout=30).json()
+            if token_res.get("access_token"):
+                print("[*] Authenticated via password grant.")
+                return token_res["access_token"]
+            print(f"[!] Dailymotion Password Grant Failed: {token_res}")
+        except Exception as e:
+            print(f"[!] Dailymotion Password Grant Exception: {e}")
+    else:
+        print("[!] DM_USERNAME / DM_PASSWORD not set for fallback password grant.")
+
+    return None
+
+
 def upload_to_dailymotion_title_only(file_path: str, title: str) -> bool:
     """
     Uploads video to Dailymotion specifying ONLY the Title.
     Description and Tags are omitted completely so channel account defaults apply.
     """
-    api_key = os.getenv("DM_API_KEY")
-    api_secret = os.getenv("DM_API_SECRET")
-    username = os.getenv("DM_USERNAME")
-    password = os.getenv("DM_PASSWORD")
-
-    if not all([api_key, api_secret, username, password]):
-        print("[!] Dailymotion credentials missing. Set DM_API_KEY, DM_API_SECRET, DM_USERNAME, DM_PASSWORD.")
+    print(f"[*] Authenticating with Dailymotion API for: {title}...")
+    access_token = get_dailymotion_access_token()
+    if not access_token:
         return False
 
-    print(f"[*] Authenticating with Dailymotion API for: {title}...")
     try:
-        # Step 1: OAuth2 Token
-        token_res = requests.post("https://api.dailymotion.com/oauth/token", data={
-            "grant_type": "password",
-            "client_id": api_key,
-            "client_secret": api_secret,
-            "username": username,
-            "password": password,
-            "scope": "manage_videos"
-        }, timeout=30).json()
-
-        access_token = token_res.get("access_token")
-        if not access_token:
-            print(f"[!] Dailymotion Auth Failed: {token_res}")
-            return False
-
         headers = {"Authorization": f"Bearer {access_token}"}
 
         # Step 2: Get Upload URL
@@ -253,7 +294,7 @@ def process_next_comedy_video():
     if cookies_path:
         print("[*] YT_COOKIES detected and loaded for yt-dlp authentication.")
     else:
-        print("[!] YT_COOKIES not set. Cloud downloads may hit YouTube bot check.")
+        print("[!] YT_COOKIES not set. Using POT provider / fallback clients.")
 
     try:
         history = load_history()
