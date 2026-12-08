@@ -32,28 +32,7 @@ os.makedirs(TEMP_DIR, exist_ok=True)
 COOKIES_FILE = os.path.join(TEMP_DIR, "yt_cookies.txt")
 DM_CHANNEL_ID = os.getenv("DM_CHANNEL_ID", "x30dwty").strip()
 
-PROFILES = {
-    "comedy": {
-        "label": "COMEDY SHOW",
-        "channel_url": "https://www.youtube.com/@RDCComedyShow/videos",
-        "playlist_id": os.getenv("DM_PLAYLIST_ID", "xeivli").strip(),
-        "playlist_name": "Comedy Show",
-        "history_file": os.path.join(DATA_DIR, "comedy_history.json"),
-        "title_suffix": "_ The Kapil Sharma Show 2026 _ New Hindi Comedy Episode",
-        "title_skip_if_contains": "kapil sharma",
-    },
-    "foi": {
-        "label": "FOI OFFICIAL",
-        "channel_url": "https://www.youtube.com/@FOIOFFICIAL2015/videos",
-        "playlist_id": "xeivq2",
-        "playlist_name": "FOI Official",
-        "history_file": os.path.join(DATA_DIR, "foi_history.json"),
-        "title_suffix": None,
-        "title_skip_if_contains": None,
-    },
-}
-
-# Exact saved Upload Defaults copied from Boxoffice Movie Scenes (x30dwty)
+# Exact saved Upload Defaults copied from Boxoffice Movie Scenes (x30dwty) — used for FOI Official
 CHANNEL_DEFAULT_DESCRIPTION = (
     "#trending #viral #instagram #explorepage #explore #love #instagood #fashion #reels #follow "
     "#trend #photography #like #india #instadaily #tiktok #followforfollowback #likeforlikes #fyp "
@@ -81,6 +60,54 @@ CHANNEL_DEFAULT_TAGS = [
     "chinese action movies", "abscbn movies", "Heroes", "Villains", "Superheroes", "dc", "dceu",
     "batman", "superman", "flash", "aquaman", "joker", "action", "justice league", "wonder woman"
 ]
+
+# Trending Hindi / Indian Comedy Tags & Description — specifically optimized for Comedy Show (@RDCComedyShow)
+COMEDY_TRENDING_DESCRIPTION = (
+    "Watch The Kapil Sharma Show Comedy Episodes, Funny Moments, Celebrity Interviews & Hilarious Skits!\n"
+    "Featuring Kapil Sharma, Krushna Abhishek, Kiku Sharda, Bharti Singh & Bollywood Superstars.\n\n"
+    "#KapilSharmaShow #TheKapilSharmaShow #KrushnaAbhishek #HindiComedy #ComedyShow "
+    "#FunnyDeol #GaramJi #KikuSharda #BollywoodComedy #ComedyTadka #LaughterChallenge "
+    "#trending #viral #explore #explorepage #india #bollywood #funny #trendingnow #new"
+)
+
+COMEDY_TRENDING_TAGS = [
+    "kapil sharma show", "the kapil sharma show", "kapil sharma show 2026",
+    "kapil sharma comedy", "kapil sharma show new episode", "kapil sharma show full episode",
+    "kapil sharma show latest episode", "the kapil sharma show season 2",
+    "krushna abhishek comedy", "krushna abhishek", "kiku sharda comedy",
+    "kiku sharda", "bharti singh comedy", "chandu chaiwala", "sapna comedy",
+    "garam ji funny deol", "funny deol comedy", "sunil grover comedy",
+    "hindi comedy", "hindi comedy show", "hindi comedy video",
+    "indian comedy show", "bollywood comedy", "best comedy scenes",
+    "comedy video 2026", "funny video 2026", "laughter challenge",
+    "stand up comedy hindi", "family comedy show", "comedy tadka",
+    "rdc comedy show", "kapil comedy clips", "trending comedy", "viral comedy"
+]
+
+PROFILES = {
+    "comedy": {
+        "label": "COMEDY SHOW",
+        "channel_url": "https://www.youtube.com/@RDCComedyShow/videos",
+        "playlist_id": os.getenv("DM_PLAYLIST_ID", "xeivli").strip(),
+        "playlist_name": "Comedy Show",
+        "history_file": os.path.join(DATA_DIR, "comedy_history.json"),
+        "title_suffix": "_ The Kapil Sharma Show 2026 _ New Hindi Comedy Episode",
+        "title_skip_if_contains": "kapil sharma",
+        "description": COMEDY_TRENDING_DESCRIPTION,
+        "tags": COMEDY_TRENDING_TAGS,
+    },
+    "foi": {
+        "label": "FOI OFFICIAL",
+        "channel_url": "https://www.youtube.com/@FOIOFFICIAL2015/videos",
+        "playlist_id": "xeivq2",
+        "playlist_name": "FOI Official",
+        "history_file": os.path.join(DATA_DIR, "foi_history.json"),
+        "title_suffix": None,
+        "title_skip_if_contains": None,
+        "description": CHANNEL_DEFAULT_DESCRIPTION,
+        "tags": CHANNEL_DEFAULT_TAGS,
+    },
+}
 
 
 def prepare_yt_cookies() -> str | None:
@@ -330,10 +357,12 @@ def add_video_to_playlist(video_id: str, playlist_id: str, playlist_name: str, t
     return False
 
 
-def upload_to_dailymotion_channel(file_path: str, title: str, tokens: dict) -> str | None:
+def upload_to_dailymotion_channel(
+    file_path: str, title: str, description: str, tags: list, tokens: dict
+) -> str | None:
     """
     Uploads video directly to target channel x30dwty (Boxoffice Movie Scenes)
-    with the channel's copied Description, Tags, and Category.
+    with the profile-specific Description, Tags, and Category.
     """
     file_size_mb = os.path.getsize(file_path) / (1024 * 1024)
 
@@ -349,12 +378,12 @@ def upload_to_dailymotion_channel(file_path: str, title: str, tokens: dict) -> s
                 hosted_url = file_res.get("url")
                 if hosted_url:
                     create_url = f"https://partner.api.dailymotion.com/rest/user/{DM_CHANNEL_ID}/videos"
-                    for tag_limit in (len(CHANNEL_DEFAULT_TAGS), 30, 15):
-                        tags_str = ",".join(CHANNEL_DEFAULT_TAGS[:tag_limit])
+                    for tag_limit in (len(tags), 30, 15):
+                        tags_str = ",".join(tags[:tag_limit])
                         payload = {
                             "url": hosted_url,
                             "title": title,
-                            "description": CHANNEL_DEFAULT_DESCRIPTION,
+                            "description": description,
                             "tags": tags_str,
                             "channel": "fun",
                             "published": "true",
@@ -384,11 +413,11 @@ def upload_to_dailymotion_channel(file_path: str, title: str, tokens: dict) -> s
                 hosted_url = file_res.get("url")
                 if hosted_url:
                     create_url = f"https://api.dailymotion.com/v2/profiles/{DM_CHANNEL_ID}/videos"
-                    for tag_limit in (len(CHANNEL_DEFAULT_TAGS), 30, 15):
+                    for tag_limit in (len(tags), 30, 15):
                         v2_payload = {
                             "title": title,
-                            "description": CHANNEL_DEFAULT_DESCRIPTION,
-                            "tags": CHANNEL_DEFAULT_TAGS[:tag_limit],
+                            "description": description,
+                            "tags": tags[:tag_limit],
                             "channel": "fun",
                             "visibility": "public",
                             "is_for_kids": False,
@@ -468,11 +497,13 @@ def process_next_video(profile_name: str = "comedy") -> bool:
             return False
 
         title = format_clean_title(target["title"], cfg)
+        description = cfg["description"]
+        tags = cfg["tags"]
         print(f"[*] Title: {title}")
-        print(f"[*] Applying copied Description & {len(CHANNEL_DEFAULT_TAGS)} Tags from channel {DM_CHANNEL_ID}")
+        print(f"[*] Applying {len(tags)} tags & description configured for profile '{profile_name}'")
 
         print(f"\n[*] Publishing to Dailymotion channel {DM_CHANNEL_ID}...")
-        dm_id = upload_to_dailymotion_channel(video_path, title, tokens)
+        dm_id = upload_to_dailymotion_channel(video_path, title, description, tags, tokens)
 
         if dm_id:
             add_video_to_playlist(dm_id, playlist_id, playlist_name, tokens)
