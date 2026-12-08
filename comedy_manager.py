@@ -1,11 +1,13 @@
 """
 Comedy Show Video Automation for Indian Prime Time & Peak Hours
 Fetches unposted videos in chronological order (from the very beginning/oldest to newest)
-from @RDCComedyShow and publishes 5 times daily at peak traffic hours to Dailymotion & YouTube.
+from @RDCComedyShow and publishes 5 times daily at peak traffic hours to Dailymotion.
 
-Custom Rule:
-- ONLY Title is generated and sent by the bot.
-- Description and Tags are OMITTED entirely so that the user's saved Dailymotion account defaults apply automatically.
+Channel & Playlist Configuration:
+- Target Channel: Boxoffice Movie Scenes (ID: x30dwty)
+- Separate Playlist / Folder: Comedy Show (ID: xeivli)
+- Metadata: Uses the exact saved Description, Tags, and Category from x30dwty Upload Defaults,
+  paired with clean high-CTR titles per episode.
 """
 import os
 import sys
@@ -30,6 +32,39 @@ os.makedirs(TEMP_DIR, exist_ok=True)
 HISTORY_FILE = os.path.join(DATA_DIR, "comedy_history.json")
 COOKIES_FILE = os.path.join(TEMP_DIR, "yt_cookies.txt")
 CHANNEL_URL = "https://www.youtube.com/@RDCComedyShow/videos"
+
+# Target Dailymotion Channel & Separate Playlist ("Comedy Show" folder)
+DM_CHANNEL_ID = os.getenv("DM_CHANNEL_ID", "x30dwty").strip()
+DM_PLAYLIST_ID = os.getenv("DM_PLAYLIST_ID", "xeivli").strip()
+
+# Exact saved Upload Defaults copied from Boxoffice Movie Scenes (x30dwty)
+CHANNEL_DEFAULT_DESCRIPTION = (
+    "#trending #viral #instagram #explorepage #explore #love #instagood #fashion #reels #follow "
+    "#trend #photography #like #india #instadaily #tiktok #followforfollowback #likeforlikes #fyp "
+    "#foryou #trendingnow #memes #style #music #photooftheday #trendingreels #viralpost "
+    "#reelsinstagram #model #likes #beautiful #insta #viralvideos #bollywood #picoftheday #art "
+    "#instalike #foryoupage #beauty #onlineshopping #likesforlike #newpost #bhfyp #photoshoot "
+    "#kerala #cute #post #comment #nature #instafashion #mumbai #fashionblogger #lifestyle "
+    "#travel #funny #exploremore #ootd #fashionstyle #motivation #new"
+)
+
+CHANNEL_DEFAULT_TAGS = [
+    "boxoffice", "movieclips", "movie", "clips", "box office", "movie clips", "movie scenes",
+    "boxoffice movie scenes", "animation", "movies", "boxoffice animation", "new movies",
+    "best animated films", "best animation movies", "fresh movie trailers", "best movies", "scene",
+    "the super mario bros. movie", "4k scenes", "sonic 2 best scenes", "best scenes",
+    "sonic 2 final scene", "action scenes", "rango best scenes", "rango best action scene",
+    "animated movie", "movie trailers", "paw patrol: the movie", "escena", "courteney cox",
+    "hayden panettiere", "john cena", "jamie foxx", "best moment", "golden sonic",
+    "despicable me 3", "despicable me 4", "andrew garfield", "we were soldiers", "full movie",
+    "full movies", "free movie", "action movie", "movies 2024 full movie",
+    "action movies 2024 full movie english", "action movies", "new movie", "english movie",
+    "hollywood english movie", "movies 2023 full movie", "2024 movie", "game movie",
+    "pinoy movie", "movies 2024 full movies", "new action movie 2024", "abscbn movie",
+    "tagalog movie", "survival movie", "full movie 2024", "movie marathon", "hollywood movie",
+    "chinese action movies", "abscbn movies", "Heroes", "Villains", "Superheroes", "dc", "dceu",
+    "batman", "superman", "flash", "aquaman", "joker", "action", "justice league", "wonder woman"
+]
 
 
 def prepare_yt_cookies() -> str | None:
@@ -178,7 +213,7 @@ def download_video(video_info: dict, cookies_path: str | None = None) -> str | N
 
 
 def format_clean_title(title: str) -> str:
-    """Formats clean, attractive title."""
+    """Formats clean, high-CTR title matching the channel style."""
     clean = re.sub(r'[\uFEFF\u200B-\u200D]', '', title)
     clean = re.sub(r'\s+', ' ', clean).strip()
 
@@ -190,139 +225,201 @@ def format_clean_title(title: str) -> str:
     return formatted[:255]
 
 
-def get_dailymotion_access_token() -> tuple[str | None, str]:
+def get_dailymotion_tokens() -> dict:
     """
-    Authenticates with Dailymotion API and returns (access_token, api_base).
-    Tries Partner Private API Key client_credentials first (requires only DM_API_KEY & DM_API_SECRET),
-    then falls back to password grant if DM_USERNAME & DM_PASSWORD are also configured.
+    Authenticates with Dailymotion Partner API (v1 REST) and/or API v2 using DM_API_KEY & DM_API_SECRET.
+    Requests both video and playlist management scopes.
     """
     api_key = os.getenv("DM_API_KEY", "").strip()
     api_secret = os.getenv("DM_API_SECRET", "").strip()
-    username = os.getenv("DM_USERNAME", "").strip()
-    password = os.getenv("DM_PASSWORD", "").strip()
 
     if not api_key or not api_secret:
         print("[!] DM_API_KEY or DM_API_SECRET missing.")
-        return None, ""
+        return {}
 
-    # 1. Try Partner Private API Key client_credentials (no user password needed)
-    cc_endpoints = [
-        ("https://partner.api.dailymotion.com/oauth/v1/token", "https://partner.api.dailymotion.com/rest", "manage_videos"),
-        ("https://api.dailymotion.com/oauth/token", "https://api.dailymotion.com", "manage_videos"),
-    ]
-    for token_url, api_base, scope in cc_endpoints:
-        try:
-            res = requests.post(token_url, data={
-                "grant_type": "client_credentials",
-                "client_id": api_key,
-                "client_secret": api_secret,
-                "scope": scope
-            }, timeout=30)
-            data = res.json()
-            if data.get("access_token"):
-                print(f"[*] Authenticated via Private API Key (client_credentials) at {token_url}")
-                return data["access_token"], api_base
-            else:
-                print(f"    [-] client_credentials at {token_url} returned: {data}")
-        except Exception as e:
-            print(f"    [-] client_credentials error at {token_url}: {e}")
+    tokens = {}
 
-    # 2. Fallback to password grant if DM_USERNAME and DM_PASSWORD are provided
-    if username and password:
-        try:
-            token_res = requests.post("https://api.dailymotion.com/oauth/token", data={
-                "grant_type": "password",
-                "client_id": api_key,
-                "client_secret": api_secret,
-                "username": username,
-                "password": password,
-                "scope": "manage_videos"
-            }, timeout=30).json()
-            if token_res.get("access_token"):
-                print("[*] Authenticated via password grant.")
-                return token_res["access_token"], "https://api.dailymotion.com"
-            print(f"[!] Dailymotion Password Grant Failed: {token_res}")
-        except Exception as e:
-            print(f"[!] Dailymotion Password Grant Exception: {e}")
-
-    return None, ""
-
-
-def upload_to_dailymotion_title_only(file_path: str, title: str) -> bool:
-    """
-    Uploads video to Dailymotion specifying ONLY the Title.
-    Description and Tags are omitted completely so channel account defaults apply.
-    """
-    print(f"[*] Authenticating with Dailymotion API for: {title}...")
-    access_token, api_base = get_dailymotion_access_token()
-    if not access_token:
-        return False
-
+    # 1. Partner REST API token (v1)
     try:
-        headers = {"Authorization": f"Bearer {access_token}"}
-
-        # Step 2: Get Upload URL
-        upload_init = requests.get(f"{api_base}/file/upload", headers=headers, timeout=30).json()
-        upload_url = upload_init.get("upload_url")
-        if not upload_url:
-            print(f"[!] Failed to get upload URL from {api_base}/file/upload: {upload_init}")
-            return False
-
-        # Step 3: Stream Video File
-        file_size_mb = os.path.getsize(file_path) / (1024 * 1024)
-        print(f"[*] Uploading video binary to Dailymotion ({file_size_mb:.1f} MB)...")
-        with open(file_path, "rb") as f:
-            file_res = requests.post(upload_url, files={"file": f}, timeout=900).json()
-            hosted_url = file_res.get("url")
-
-        if not hosted_url:
-            print(f"[!] Dailymotion File Upload Failed: {file_res}")
-            return False
-
-        # Step 4: Publish with ONLY Title + required COPPA flag (Account defaults supply Description & Tags)
-        payload = {
-            "url": hosted_url,
-            "title": title,
-            "channel": "fun",
-            "published": "true",
-            "is_created_for_kids": "false"
-        }
-
-        create_url = f"{api_base}/me/videos"
-        publish_res = requests.post(create_url, headers=headers, data=payload, timeout=30).json()
-        if "id" in publish_res:
-            dm_id = publish_res["id"]
-            print(f"[SUCCESS] Dailymotion Video Published: https://www.dailymotion.com/video/{dm_id}")
-            return True
+        res = requests.post("https://partner.api.dailymotion.com/oauth/v1/token", data={
+            "grant_type": "client_credentials",
+            "client_id": api_key,
+            "client_secret": api_secret,
+            "scope": "manage_videos manage_playlists"
+        }, timeout=30).json()
+        if res.get("access_token"):
+            tokens["rest_token"] = res["access_token"]
+            print("[*] Authenticated Partner REST API (manage_videos, manage_playlists)")
         else:
-            print(f"[!] Dailymotion Publish Failed at {create_url}: {publish_res}")
-            return False
-
+            print(f"    [-] Partner REST auth returned: {res}")
     except Exception as e:
-        print(f"[!] Dailymotion Exception: {e}")
+        print(f"    [-] Partner REST auth error: {e}")
+
+    # 2. API v2 token (for /v2/profiles/{id}/videos and /v2/playlists/{id}/videos)
+    try:
+        res_v2 = requests.post("https://oauth2.dailymotion.com/v2/token", data={
+            "grant_type": "client_credentials",
+            "client_id": api_key,
+            "client_secret": api_secret,
+            "scope": "video.manage playlist.manage"
+        }, timeout=30).json()
+        if res_v2.get("access_token"):
+            tokens["v2_token"] = res_v2["access_token"]
+            print("[*] Authenticated API v2 (video.manage, playlist.manage)")
+    except Exception as e:
+        print(f"    [-] API v2 auth error: {e}")
+
+    return tokens
+
+
+def add_video_to_playlist(video_id: str, tokens: dict) -> bool:
+    """Adds published video into the separate Comedy Show playlist (xeivli)."""
+    if not DM_PLAYLIST_ID:
         return False
+
+    # Try Partner REST playlist endpoint first
+    if tokens.get("rest_token"):
+        try:
+            url = f"https://partner.api.dailymotion.com/rest/playlist/{DM_PLAYLIST_ID}/videos/{video_id}"
+            res = requests.post(url, headers={"Authorization": f"Bearer {tokens['rest_token']}"}, timeout=30)
+            if res.status_code in (200, 201, 204):
+                print(f"[OK] Added video '{video_id}' to playlist 'Comedy Show' ({DM_PLAYLIST_ID}) via REST!")
+                return True
+            else:
+                print(f"    [-] REST playlist add returned {res.status_code}: {res.text[:200]}")
+        except Exception as e:
+            print(f"    [-] REST playlist add error: {e}")
+
+    # Try API v2 playlist endpoint fallback
+    if tokens.get("v2_token"):
+        try:
+            url = f"https://api.dailymotion.com/v2/playlists/{DM_PLAYLIST_ID}/videos"
+            res = requests.post(
+                url,
+                headers={
+                    "Authorization": f"Bearer {tokens['v2_token']}",
+                    "Content-Type": "application/json"
+                },
+                json={"video_id": video_id},
+                timeout=30
+            )
+            if res.status_code in (200, 201, 204):
+                print(f"[OK] Added video '{video_id}' to playlist 'Comedy Show' ({DM_PLAYLIST_ID}) via v2!")
+                return True
+            else:
+                print(f"    [-] v2 playlist add returned {res.status_code}: {res.text[:200]}")
+        except Exception as e:
+            print(f"    [-] v2 playlist add error: {e}")
+
+    return False
+
+
+def upload_to_dailymotion_channel(file_path: str, title: str, tokens: dict) -> str | None:
+    """
+    Uploads video directly to target channel x30dwty (Boxoffice Movie Scenes)
+    with the channel's copied Description, Tags, and Category.
+    Never falls back to /me/videos so it never uploads to the wrong root account.
+    """
+    file_size_mb = os.path.getsize(file_path) / (1024 * 1024)
+
+    # Path A: Partner REST API targeting user/x30dwty
+    if tokens.get("rest_token"):
+        headers = {"Authorization": f"Bearer {tokens['rest_token']}"}
+        try:
+            upload_init = requests.get("https://partner.api.dailymotion.com/rest/file/upload", headers=headers, timeout=30).json()
+            upload_url = upload_init.get("upload_url")
+            if upload_url:
+                print(f"[*] Uploading video binary ({file_size_mb:.1f} MB) via Partner REST...")
+                with open(file_path, "rb") as f:
+                    file_res = requests.post(upload_url, files={"file": f}, timeout=900).json()
+                hosted_url = file_res.get("url")
+                if hosted_url:
+                    create_url = f"https://partner.api.dailymotion.com/rest/user/{DM_CHANNEL_ID}/videos"
+                    for tag_limit in (len(CHANNEL_DEFAULT_TAGS), 30, 15):
+                        tags_str = ",".join(CHANNEL_DEFAULT_TAGS[:tag_limit])
+                        payload = {
+                            "url": hosted_url,
+                            "title": title,
+                            "description": CHANNEL_DEFAULT_DESCRIPTION,
+                            "tags": tags_str,
+                            "channel": "fun",
+                            "published": "true",
+                            "is_created_for_kids": "false"
+                        }
+                        pub = requests.post(create_url, headers=headers, data=payload, timeout=30).json()
+                        if "id" in pub:
+                            dm_id = pub["id"]
+                            print(f"[SUCCESS] Video Published to channel '{DM_CHANNEL_ID}': https://www.dailymotion.com/video/{dm_id}")
+                            return dm_id
+                        err_msg = str(pub)
+                        print(f"    [-] REST create (tags={tag_limit}) returned: {err_msg[:250]}")
+                        if "tag" not in err_msg.lower():
+                            break
+        except Exception as e:
+            print(f"    [-] Partner REST upload error: {e}")
+
+    # Path B: API v2 targeting /v2/profiles/{DM_CHANNEL_ID}/videos
+    if tokens.get("v2_token"):
+        headers = {"Authorization": f"Bearer {tokens['v2_token']}"}
+        try:
+            sess = requests.post("https://api.dailymotion.com/v2/files/upload_sessions", headers=headers, timeout=30).json()
+            upload_url = sess.get("upload_url")
+            if upload_url:
+                print(f"[*] Uploading video binary ({file_size_mb:.1f} MB) via API v2...")
+                with open(file_path, "rb") as f:
+                    file_res = requests.post(upload_url, files={"file": f}, timeout=900).json()
+                hosted_url = file_res.get("url")
+                if hosted_url:
+                    create_url = f"https://api.dailymotion.com/v2/profiles/{DM_CHANNEL_ID}/videos"
+                    for tag_limit in (len(CHANNEL_DEFAULT_TAGS), 30, 15):
+                        v2_payload = {
+                            "title": title,
+                            "description": CHANNEL_DEFAULT_DESCRIPTION,
+                            "tags": CHANNEL_DEFAULT_TAGS[:tag_limit],
+                            "channel": "fun",
+                            "visibility": "public",
+                            "is_for_kids": False,
+                            "source": {"file_url": hosted_url}
+                        }
+                        pub_res = requests.post(
+                            create_url,
+                            headers={**headers, "Content-Type": "application/json"},
+                            json=v2_payload,
+                            timeout=30
+                        )
+                        pub = pub_res.json()
+                        if pub.get("id"):
+                            dm_id = pub["id"]
+                            print(f"[SUCCESS] Video Published to profile '{DM_CHANNEL_ID}' (v2): https://www.dailymotion.com/video/{dm_id}")
+                            return dm_id
+                        err_msg = str(pub)
+                        print(f"    [-] v2 create (tags={tag_limit}) returned: {err_msg[:250]}")
+                        if "tag" not in err_msg.lower():
+                            break
+        except Exception as e:
+            print(f"    [-] API v2 upload error: {e}")
+
+    return None
 
 
 def process_next_comedy_video():
-    """Main runner: finds next unposted video in chronological order and publishes Title Only."""
+    """Main runner: finds next unposted video in chronological order and publishes to target channel & playlist."""
     print("=" * 60)
-    print("😂 COMEDY SHOW (KAPIL SHARMA) AUTOMATION - TITLE ONLY MODE")
+    print(f"😂 COMEDY SHOW AUTOMATION -> Channel: {DM_CHANNEL_ID} | Playlist: {DM_PLAYLIST_ID}")
     print(f"[*] Time (UTC): {datetime.datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}")
     print("=" * 60)
 
-    # Pre-flight check: verify Dailymotion authentication works before downloading
     print("[*] Verifying Dailymotion API credentials...")
-    dm_token_check, dm_api_base = get_dailymotion_access_token()
-    if dm_token_check:
-        print(f"[OK] Dailymotion API authentication verified! (Base: {dm_api_base})")
-    else:
-        print("[!] Dailymotion API authentication failed! Check DM_API_KEY / DM_API_SECRET.")
+    tokens = get_dailymotion_tokens()
+    if not tokens:
+        print("[!] Dailymotion API authentication failed!")
+        return False
 
     cookies_path = prepare_yt_cookies()
     if cookies_path:
         print("[*] YT_COOKIES detected and loaded for yt-dlp authentication.")
     else:
-        print("[!] YT_COOKIES not set. Using POT provider / fallback clients.")
+        print("[!] YT_COOKIES not set.")
 
     try:
         history = load_history()
@@ -333,7 +430,6 @@ def process_next_comedy_video():
             print("[!] No videos fetched from channel.")
             return False
 
-        # Find next unposted video from the start (chronological order)
         unposted = [v for v in videos if v["id"] not in history]
         if not unposted:
             print("[!] All videos from this channel have been posted!")
@@ -348,29 +444,22 @@ def process_next_comedy_video():
             return False
 
         title = format_clean_title(target["title"])
-        print(f"[*] Title Generated: {title}")
-        print("[*] (Description & Tags omitted so your account defaults remain untouched)")
+        print(f"[*] Title: {title}")
+        print(f"[*] Applying copied Description & {len(CHANNEL_DEFAULT_TAGS)} Tags from channel {DM_CHANNEL_ID}")
 
-        print("\n[*] Publishing to Dailymotion...")
-        dm_ok = upload_to_dailymotion_title_only(video_path, title)
+        print(f"\n[*] Publishing to Dailymotion channel {DM_CHANNEL_ID}...")
+        dm_id = upload_to_dailymotion_channel(video_path, title, tokens)
 
-        # Optional YouTube
-        yt_client_id = os.getenv("YOUTUBE_CLIENT_ID")
-        if yt_client_id:
-            try:
-                from auto_publisher import upload_to_youtube
-                upload_to_youtube(video_path, title, description="", tags=[], is_short=False)
-            except Exception as e:
-                print(f"[*] YouTube optional upload skipped or failed: {e}")
-
-        if dm_ok:
+        if dm_id:
+            add_video_to_playlist(dm_id, tokens)
             history.add(target["id"])
             save_history(history)
-            print(f"[OK] History updated. Video ID '{target['id']}' marked as posted.")
+            print(f"[OK] History updated. Video ID '{target['id']}' marked as posted (DM: {dm_id}).")
+            success = True
         else:
-            print(f"[!] Dailymotion upload did NOT succeed; NOT marking '{target['id']}' as posted so it will retry next run.")
+            print(f"[!] Dailymotion upload did NOT succeed; NOT marking '{target['id']}' as posted.")
+            success = False
 
-        # Cleanup temp file
         try:
             if os.path.exists(video_path):
                 os.remove(video_path)
@@ -378,12 +467,12 @@ def process_next_comedy_video():
         except Exception:
             pass
 
-        return dm_ok
+        return success
     finally:
         cleanup_yt_cookies()
 
 
 if __name__ == "__main__":
-    success = process_next_comedy_video()
-    if not success:
+    ok = process_next_comedy_video()
+    if not ok:
         sys.exit(1)
