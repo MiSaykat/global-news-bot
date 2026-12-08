@@ -1,0 +1,43 @@
+name: Daily Midnight Analytics & Excel Report (12:00 AM BST)
+
+on:
+  schedule:
+    # 18:00 UTC = 12:00 AM Midnight BST (Bangladesh) / 11:30 PM IST
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+
+jobs:
+  daily_analytics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: 📥 Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: ⚙️ Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: 📦 Install Python Dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 📊 Run Daily Analytics & Build Excel Report
+        env:
+          DM_API_KEY: ${{ secrets.DM_API_KEY }}
+          DM_API_SECRET: ${{ secrets.DM_API_SECRET }}
+        run: |
+          python analytics_tracker.py
+
+      - name: 📝 Commit & Push Excel Report & Snapshots
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/analytics_snapshots.json reports/channel_analytics.xlsx
+          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update daily midnight Excel analytics report [skip ci]" && git push)
