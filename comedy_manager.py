@@ -290,6 +290,14 @@ def process_next_comedy_video():
     print(f"[*] Time (UTC): {datetime.datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}")
     print("=" * 60)
 
+    # Pre-flight check: verify Dailymotion authentication works before downloading
+    print("[*] Verifying Dailymotion API credentials...")
+    dm_token_check = get_dailymotion_access_token()
+    if dm_token_check:
+        print("[OK] Dailymotion API authentication verified!")
+    else:
+        print("[!] Dailymotion API authentication failed! Check DM_API_KEY / DM_API_SECRET / DM_USERNAME / DM_PASSWORD.")
+
     cookies_path = prepare_yt_cookies()
     if cookies_path:
         print("[*] YT_COOKIES detected and loaded for yt-dlp authentication.")
