@@ -2,7 +2,8 @@
   "posted_ids": [
     "nu6Gv-RU_eM"
   ],
-  "last_updated": "2026-12-08 22:50:59.315169",
+  "last_updated": "2026-12-08 23:08:49.972339",
   "total_posted": 1,
-  "run_maintenance_only": true
+  "run_maintenance_only": false,
+  "backfill_v1_done": true
 }
