@@ -279,29 +279,24 @@ def upload_to_dailymotion_title_only(file_path: str, title: str) -> bool:
             print(f"[!] Dailymotion File Upload Failed: {file_res}")
             return False
 
-        # Step 4: Publish with ONLY Title (Account defaults will supply Description & Tags)
+        # Step 4: Publish with ONLY Title + required COPPA flag (Account defaults supply Description & Tags)
         payload = {
             "url": hosted_url,
             "title": title,
             "channel": "fun",
-            "published": "true"
+            "published": "true",
+            "is_created_for_kids": "false"
         }
 
-        channel_id = os.getenv("DM_CHANNEL_ID", "x690tm").strip()
-        create_endpoints = [
-            f"{api_base}/me/videos",
-            f"{api_base}/user/{channel_id}/videos",
-        ]
-        for create_url in create_endpoints:
-            publish_res = requests.post(create_url, headers=headers, data=payload, timeout=30).json()
-            if "id" in publish_res:
-                dm_id = publish_res["id"]
-                print(f"[SUCCESS] Dailymotion Video Published: https://www.dailymotion.com/video/{dm_id}")
-                return True
-            else:
-                print(f"    [-] Create at {create_url} returned: {publish_res}")
-
-        return False
+        create_url = f"{api_base}/me/videos"
+        publish_res = requests.post(create_url, headers=headers, data=payload, timeout=30).json()
+        if "id" in publish_res:
+            dm_id = publish_res["id"]
+            print(f"[SUCCESS] Dailymotion Video Published: https://www.dailymotion.com/video/{dm_id}")
+            return True
+        else:
+            print(f"[!] Dailymotion Publish Failed at {create_url}: {publish_res}")
+            return False
 
     except Exception as e:
         print(f"[!] Dailymotion Exception: {e}")
