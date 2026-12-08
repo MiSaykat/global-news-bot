@@ -13,6 +13,7 @@ import json
 import subprocess
 import datetime
 import re
+import base64
 import requests
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -27,7 +28,35 @@ os.makedirs(DATA_DIR, exist_ok=True)
 os.makedirs(TEMP_DIR, exist_ok=True)
 
 HISTORY_FILE = os.path.join(DATA_DIR, "comedy_history.json")
+COOKIES_FILE = os.path.join(TEMP_DIR, "yt_cookies.txt")
 CHANNEL_URL = "https://www.youtube.com/@RDCComedyShow/videos"
+
+
+def prepare_yt_cookies() -> str | None:
+    """Writes YT_COOKIES secret (raw Netscape format or base64) to a temporary file for yt-dlp."""
+    raw = os.getenv("YT_COOKIES", "").strip()
+    if not raw:
+        return None
+    content = raw
+    if "youtube.com" not in raw and not raw.startswith("# Netscape"):
+        try:
+            decoded = base64.b64decode(raw).decode("utf-8", errors="ignore")
+            if "youtube.com" in decoded or "Netscape" in decoded:
+                content = decoded
+        except Exception:
+            pass
+    with open(COOKIES_FILE, "w", encoding="utf-8") as f:
+        f.write(content)
+    return COOKIES_FILE
+
+
+def cleanup_yt_cookies():
+    try:
+        if os.path.exists(COOKIES_FILE):
+            os.remove(COOKIES_FILE)
+    except Exception:
+        pass
+
 
 def load_history() -> set:
     if os.path.exists(HISTORY_FILE):
@@ -39,6 +68,7 @@ def load_history() -> set:
             return set()
     return set()
 
+
 def save_history(posted_ids: set):
     with open(HISTORY_FILE, "w", encoding="utf-8") as f:
         json.dump({
@@ -47,24 +77,28 @@ def save_history(posted_ids: set):
             "total_posted": len(posted_ids)
         }, f, indent=2)
 
-def fetch_channel_videos_oldest_first() -> list:
+
+def fetch_channel_videos_oldest_first(cookies_path: str | None = None) -> list:
     """Uses yt-dlp to extract full video list and reverses it to get oldest-to-newest order."""
     python_exe = sys.executable
     cmd = [
         python_exe, "-m", "yt_dlp",
         "--flat-playlist",
         "--dump-single-json",
-        CHANNEL_URL
     ]
+    if cookies_path:
+        cmd.extend(["--cookies", cookies_path])
+    cmd.append(CHANNEL_URL)
+
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=120)
         data = json.loads(res.stdout)
         entries = data.get("entries", [])
         print(f"[*] Total videos found on channel: {len(entries)}")
-        
+
         # YouTube returns newest first, so reverse to process from the very beginning
         entries.reverse()
-        
+
         videos = []
         for v in entries:
             vid = v.get("id")
@@ -82,8 +116,9 @@ def fetch_channel_videos_oldest_first() -> list:
         print(f"[!] Error querying channel videos: {e}")
         return []
 
-def download_video(video_info: dict) -> str:
-    """Downloads video in optimized 720p MP4 with mobile/tv fallback clients to bypass rate-limits."""
+
+def download_video(video_info: dict, cookies_path: str | None = None) -> str | None:
+    """Downloads video in optimized 720p MP4 with fallback clients and optional cookies."""
     vid = video_info["id"]
     output_template = os.path.join(TEMP_DIR, f"{vid}.mp4")
 
@@ -91,39 +126,40 @@ def download_video(video_info: dict) -> str:
         return output_template
 
     python_exe = sys.executable
-    
-    # Try with robust client strategies to avoid bot checks
-    client_strategies = [
-        "android_creator,android",
-        "tv,tv_embedded",
-        "ios,mweb"
-    ]
+
+    if cookies_path:
+        client_strategies = ["web,mweb", "tv,android", "ios"]
+    else:
+        client_strategies = ["android,mweb", "tv", "ios,web"]
 
     for strategy in client_strategies:
         cmd = [
             python_exe, "-m", "yt_dlp",
             "--extractor-args", f"youtube:player_client={strategy}",
-            "-f", "bestvideo[height<=720]+bestaudio/best[height<=720]/best",
+            "-f", "bestvideo[height<=720]+bestaudio/best[height<=720]/18/best",
             "--merge-output-format", "mp4",
-            "-o", output_template,
-            video_info["url"]
         ]
-        print(f"[*] Downloading with client strategy '{strategy}': {video_info['title']}...")
+        if cookies_path:
+            cmd.extend(["--cookies", cookies_path])
+        cmd.extend(["-o", output_template, video_info["url"]])
+
+        print(f"[*] Downloading with client strategy '{strategy}' (cookies={'yes' if cookies_path else 'no'}): {video_info['title']}...")
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
         if os.path.exists(output_template) and os.path.getsize(output_template) > 1024:
             size_mb = os.path.getsize(output_template) / (1024 * 1024)
             print(f"    [OK] Downloaded successfully: {size_mb:.1f} MB")
             return output_template
         else:
-            print(f"    [-] Strategy '{strategy}' failed: {res.stderr[:200]}")
+            print(f"    [-] Strategy '{strategy}' failed: {res.stderr[:250]}")
 
     return None
+
 
 def format_clean_title(title: str) -> str:
     """Formats clean, attractive title."""
     clean = re.sub(r'[\uFEFF\u200B-\u200D]', '', title)
     clean = re.sub(r'\s+', ' ', clean).strip()
-    
+
     if "kapil sharma" not in clean.lower():
         formatted = f"{clean} _ The Kapil Sharma Show 2026 _ New Hindi Comedy Episode"
     else:
@@ -131,7 +167,8 @@ def format_clean_title(title: str) -> str:
 
     return formatted[:255]
 
-def upload_to_dailymotion_title_only(file_path: str, title: str):
+
+def upload_to_dailymotion_title_only(file_path: str, title: str) -> bool:
     """
     Uploads video to Dailymotion specifying ONLY the Title.
     Description and Tags are omitted completely so channel account defaults apply.
@@ -204,6 +241,7 @@ def upload_to_dailymotion_title_only(file_path: str, title: str):
         print(f"[!] Dailymotion Exception: {e}")
         return False
 
+
 def process_next_comedy_video():
     """Main runner: finds next unposted video in chronological order and publishes Title Only."""
     print("=" * 60)
@@ -211,58 +249,72 @@ def process_next_comedy_video():
     print(f"[*] Time (UTC): {datetime.datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}")
     print("=" * 60)
 
-    history = load_history()
-    print(f"[*] Total previously posted comedy videos: {len(history)}")
+    cookies_path = prepare_yt_cookies()
+    if cookies_path:
+        print("[*] YT_COOKIES detected and loaded for yt-dlp authentication.")
+    else:
+        print("[!] YT_COOKIES not set. Cloud downloads may hit YouTube bot check.")
 
-    videos = fetch_channel_videos_oldest_first()
-    if not videos:
-        print("[!] No videos fetched from channel.")
-        return False
-
-    # Find next unposted video from the start (chronological order)
-    unposted = [v for v in videos if v["id"] not in history]
-    if not unposted:
-        print("[!] All videos from this channel have been posted!")
-        return False
-
-    target = unposted[0]
-    print(f"[*] Next Chronological Video: [{target['id']}] {target['title']}")
-
-    video_path = download_video(target)
-    if not video_path:
-        print("[!] Could not download video.")
-        return False
-
-    title = format_clean_title(target["title"])
-    print(f"[*] Title Generated: {title}")
-    print(f"[*] (Description & Tags omitted so your account defaults remain untouched)")
-
-    print("\n[*] Publishing to Dailymotion...")
-    dm_ok = upload_to_dailymotion_title_only(video_path, title)
-
-    # Optional YouTube
-    yt_client_id = os.getenv("YOUTUBE_CLIENT_ID")
-    if yt_client_id:
-        try:
-            from auto_publisher import upload_to_youtube
-            upload_to_youtube(video_path, title, description="", tags=[], is_short=False)
-        except Exception as e:
-            print(f"[*] YouTube optional upload skipped or failed: {e}")
-
-    # Save to history
-    history.add(target["id"])
-    save_history(history)
-    print(f"[OK] History updated. Video ID '{target['id']}' marked as posted.")
-
-    # Cleanup temp file
     try:
-        if os.path.exists(video_path):
-            os.remove(video_path)
-            print("[*] Cleaned up temporary video file.")
-    except Exception:
-        pass
+        history = load_history()
+        print(f"[*] Total previously posted comedy videos: {len(history)}")
 
-    return True
+        videos = fetch_channel_videos_oldest_first(cookies_path)
+        if not videos:
+            print("[!] No videos fetched from channel.")
+            return False
+
+        # Find next unposted video from the start (chronological order)
+        unposted = [v for v in videos if v["id"] not in history]
+        if not unposted:
+            print("[!] All videos from this channel have been posted!")
+            return False
+
+        target = unposted[0]
+        print(f"[*] Next Chronological Video: [{target['id']}] {target['title']}")
+
+        video_path = download_video(target, cookies_path)
+        if not video_path:
+            print("[!] Could not download video.")
+            return False
+
+        title = format_clean_title(target["title"])
+        print(f"[*] Title Generated: {title}")
+        print("[*] (Description & Tags omitted so your account defaults remain untouched)")
+
+        print("\n[*] Publishing to Dailymotion...")
+        dm_ok = upload_to_dailymotion_title_only(video_path, title)
+
+        # Optional YouTube
+        yt_client_id = os.getenv("YOUTUBE_CLIENT_ID")
+        if yt_client_id:
+            try:
+                from auto_publisher import upload_to_youtube
+                upload_to_youtube(video_path, title, description="", tags=[], is_short=False)
+            except Exception as e:
+                print(f"[*] YouTube optional upload skipped or failed: {e}")
+
+        if dm_ok:
+            history.add(target["id"])
+            save_history(history)
+            print(f"[OK] History updated. Video ID '{target['id']}' marked as posted.")
+        else:
+            print(f"[!] Dailymotion upload did NOT succeed; NOT marking '{target['id']}' as posted so it will retry next run.")
+
+        # Cleanup temp file
+        try:
+            if os.path.exists(video_path):
+                os.remove(video_path)
+                print("[*] Cleaned up temporary video file.")
+        except Exception:
+            pass
+
+        return dm_ok
+    finally:
+        cleanup_yt_cookies()
+
 
 if __name__ == "__main__":
-    process_next_comedy_video()
+    success = process_next_comedy_video()
+    if not success:
+        sys.exit(1)
