@@ -1,14 +1,13 @@
 """
-Comedy Show Video Automation for Indian Prime Time & Peak Hours
+Dailymotion Multi-Channel Automation (Comedy Show & FOI Official)
 Fetches unposted videos in chronological order (from the very beginning/oldest to newest)
-from @RDCComedyShow and publishes 5 times daily at peak traffic hours to Dailymotion.
+and publishes to Dailymotion channel x30dwty (Boxoffice Movie Scenes) into separate playlists:
+- Profile 'comedy': @RDCComedyShow -> Playlist 'Comedy Show' (xeivli) [1x daily, 7-8 PM]
+- Profile 'foi':    @FOIOFFICIAL2015 -> Playlist 'FOI Official' (xeivq2) [4x daily, afternoon-night]
 
-Channel & Playlist Configuration:
-- Target Channel: Boxoffice Movie Scenes (ID: x30dwty)
-- Separate Playlist / Folder: Comedy Show (ID: xeivli)
-- Metadata: Uses the exact saved Description, Tags, and Category from x30dwty Upload Defaults,
-  paired with clean high-CTR titles per episode.
+Both profiles apply the exact saved Description, Tags, and Category from x30dwty Upload Defaults.
 """
+import argparse
 import os
 import sys
 import json
@@ -30,13 +29,29 @@ TEMP_DIR = os.path.join(BASE_DIR, "temp_comedy")
 os.makedirs(DATA_DIR, exist_ok=True)
 os.makedirs(TEMP_DIR, exist_ok=True)
 
-HISTORY_FILE = os.path.join(DATA_DIR, "comedy_history.json")
 COOKIES_FILE = os.path.join(TEMP_DIR, "yt_cookies.txt")
-CHANNEL_URL = "https://www.youtube.com/@RDCComedyShow/videos"
-
-# Target Dailymotion Channel & Separate Playlist ("Comedy Show" folder)
 DM_CHANNEL_ID = os.getenv("DM_CHANNEL_ID", "x30dwty").strip()
-DM_PLAYLIST_ID = os.getenv("DM_PLAYLIST_ID", "xeivli").strip()
+
+PROFILES = {
+    "comedy": {
+        "label": "COMEDY SHOW",
+        "channel_url": "https://www.youtube.com/@RDCComedyShow/videos",
+        "playlist_id": os.getenv("DM_PLAYLIST_ID", "xeivli").strip(),
+        "playlist_name": "Comedy Show",
+        "history_file": os.path.join(DATA_DIR, "comedy_history.json"),
+        "title_suffix": "_ The Kapil Sharma Show 2026 _ New Hindi Comedy Episode",
+        "title_skip_if_contains": "kapil sharma",
+    },
+    "foi": {
+        "label": "FOI OFFICIAL",
+        "channel_url": "https://www.youtube.com/@FOIOFFICIAL2015/videos",
+        "playlist_id": "xeivq2",
+        "playlist_name": "FOI Official",
+        "history_file": os.path.join(DATA_DIR, "foi_history.json"),
+        "title_suffix": None,
+        "title_skip_if_contains": None,
+    },
+}
 
 # Exact saved Upload Defaults copied from Boxoffice Movie Scenes (x30dwty)
 CHANNEL_DEFAULT_DESCRIPTION = (
@@ -94,21 +109,17 @@ def cleanup_yt_cookies():
         pass
 
 
-def load_history_data() -> dict:
-    if os.path.exists(HISTORY_FILE):
+def load_history_data(history_file: str) -> dict:
+    if os.path.exists(history_file):
         try:
-            with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+            with open(history_file, "r", encoding="utf-8") as f:
                 return json.load(f)
         except Exception:
             pass
     return {"posted_ids": []}
 
 
-def load_history() -> set:
-    return set(load_history_data().get("posted_ids", []))
-
-
-def save_history(posted_ids: set, extra: dict | None = None):
+def save_history(history_file: str, posted_ids: set, extra: dict | None = None):
     payload = {
         "posted_ids": list(posted_ids),
         "last_updated": str(datetime.datetime.now()),
@@ -116,11 +127,11 @@ def save_history(posted_ids: set, extra: dict | None = None):
     }
     if extra:
         payload.update(extra)
-    with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+    with open(history_file, "w", encoding="utf-8") as f:
         json.dump(payload, f, indent=2)
 
 
-def fetch_channel_videos_oldest_first(cookies_path: str | None = None) -> list:
+def fetch_channel_videos_oldest_first(channel_url: str, cookies_path: str | None = None) -> list:
     """Uses yt-dlp to extract full video list and reverses it to get oldest-to-newest order."""
     python_exe = sys.executable
     cmd = [
@@ -133,7 +144,7 @@ def fetch_channel_videos_oldest_first(cookies_path: str | None = None) -> list:
     proxy = os.getenv("YT_PROXY", "").strip()
     if proxy:
         cmd.extend(["--proxy", proxy])
-    cmd.append(CHANNEL_URL)
+    cmd.append(channel_url)
 
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=120)
@@ -219,13 +230,15 @@ def download_video(video_info: dict, cookies_path: str | None = None) -> str | N
     return None
 
 
-def format_clean_title(title: str) -> str:
-    """Formats clean, high-CTR title matching the channel style."""
+def format_clean_title(title: str, profile_cfg: dict) -> str:
+    """Formats clean, high-CTR title matching the profile configuration."""
     clean = re.sub(r'[\uFEFF\u200B-\u200D]', '', title)
     clean = re.sub(r'\s+', ' ', clean).strip()
 
-    if "kapil sharma" not in clean.lower():
-        formatted = f"{clean} _ The Kapil Sharma Show 2026 _ New Hindi Comedy Episode"
+    suffix = profile_cfg.get("title_suffix")
+    skip_kw = profile_cfg.get("title_skip_if_contains")
+    if suffix and (not skip_kw or skip_kw not in clean.lower()):
+        formatted = f"{clean} {suffix}"
     else:
         formatted = clean
 
@@ -246,7 +259,6 @@ def get_dailymotion_tokens() -> dict:
 
     tokens = {}
 
-    # 1. Partner REST API token (v1)
     try:
         res = requests.post("https://partner.api.dailymotion.com/oauth/v1/token", data={
             "grant_type": "client_credentials",
@@ -262,7 +274,6 @@ def get_dailymotion_tokens() -> dict:
     except Exception as e:
         print(f"    [-] Partner REST auth error: {e}")
 
-    # 2. API v2 token (for /v2/profiles/{id}/videos and /v2/playlists/{id}/videos)
     try:
         res_v2 = requests.post("https://oauth2.dailymotion.com/v2/token", data={
             "grant_type": "client_credentials",
@@ -279,28 +290,26 @@ def get_dailymotion_tokens() -> dict:
     return tokens
 
 
-def add_video_to_playlist(video_id: str, tokens: dict) -> bool:
-    """Adds published video into the separate Comedy Show playlist (xeivli)."""
-    if not DM_PLAYLIST_ID:
+def add_video_to_playlist(video_id: str, playlist_id: str, playlist_name: str, tokens: dict) -> bool:
+    """Adds published video into its dedicated Dailymotion playlist."""
+    if not playlist_id:
         return False
 
-    # Try Partner REST playlist endpoint first
     if tokens.get("rest_token"):
         try:
-            url = f"https://partner.api.dailymotion.com/rest/playlist/{DM_PLAYLIST_ID}/videos/{video_id}"
+            url = f"https://partner.api.dailymotion.com/rest/playlist/{playlist_id}/videos/{video_id}"
             res = requests.post(url, headers={"Authorization": f"Bearer {tokens['rest_token']}"}, timeout=30)
             if res.status_code in (200, 201, 204):
-                print(f"[OK] Added video '{video_id}' to playlist 'Comedy Show' ({DM_PLAYLIST_ID}) via REST!")
+                print(f"[OK] Added video '{video_id}' to playlist '{playlist_name}' ({playlist_id}) via REST!")
                 return True
             else:
                 print(f"    [-] REST playlist add returned {res.status_code}: {res.text[:200]}")
         except Exception as e:
             print(f"    [-] REST playlist add error: {e}")
 
-    # Try API v2 playlist endpoint fallback
     if tokens.get("v2_token"):
         try:
-            url = f"https://api.dailymotion.com/v2/playlists/{DM_PLAYLIST_ID}/videos"
+            url = f"https://api.dailymotion.com/v2/playlists/{playlist_id}/videos"
             res = requests.post(
                 url,
                 headers={
@@ -311,7 +320,7 @@ def add_video_to_playlist(video_id: str, tokens: dict) -> bool:
                 timeout=30
             )
             if res.status_code in (200, 201, 204):
-                print(f"[OK] Added video '{video_id}' to playlist 'Comedy Show' ({DM_PLAYLIST_ID}) via v2!")
+                print(f"[OK] Added video '{video_id}' to playlist '{playlist_name}' ({playlist_id}) via v2!")
                 return True
             else:
                 print(f"    [-] v2 playlist add returned {res.status_code}: {res.text[:200]}")
@@ -325,11 +334,9 @@ def upload_to_dailymotion_channel(file_path: str, title: str, tokens: dict) -> s
     """
     Uploads video directly to target channel x30dwty (Boxoffice Movie Scenes)
     with the channel's copied Description, Tags, and Category.
-    Never falls back to /me/videos so it never uploads to the wrong root account.
     """
     file_size_mb = os.path.getsize(file_path) / (1024 * 1024)
 
-    # Path A: Partner REST API targeting user/x30dwty
     if tokens.get("rest_token"):
         headers = {"Authorization": f"Bearer {tokens['rest_token']}"}
         try:
@@ -365,7 +372,6 @@ def upload_to_dailymotion_channel(file_path: str, title: str, tokens: dict) -> s
         except Exception as e:
             print(f"    [-] Partner REST upload error: {e}")
 
-    # Path B: API v2 targeting /v2/profiles/{DM_CHANNEL_ID}/videos
     if tokens.get("v2_token"):
         headers = {"Authorization": f"Bearer {tokens['v2_token']}"}
         try:
@@ -409,102 +415,20 @@ def upload_to_dailymotion_channel(file_path: str, title: str, tokens: dict) -> s
     return None
 
 
-def run_maintenance_cleanup_and_backfill(tokens: dict) -> bool:
-    """
-    One-time maintenance:
-    1. Deletes accidental test video 'xc3pa1a' from dm_6b187a19cbd92.
-    2. Backfills saved channel tags & hashtags description onto all untagged videos in x30dwty.
-    """
-    rest_token = tokens.get("rest_token")
-    if not rest_token:
-        print("[!] Partner REST token missing for maintenance.")
+def process_next_video(profile_name: str = "comedy") -> bool:
+    """Finds next unposted video in chronological order for the given profile and publishes to Dailymotion."""
+    if profile_name not in PROFILES:
+        print(f"[!] Unknown profile '{profile_name}'. Available: {list(PROFILES.keys())}")
         return False
 
-    headers = {"Authorization": f"Bearer {rest_token}"}
+    cfg = PROFILES[profile_name]
+    playlist_id = cfg["playlist_id"]
+    playlist_name = cfg["playlist_name"]
+    history_file = cfg["history_file"]
 
-    # 1. Delete xc3pa1a from dm_6b187a19cbd92
-    print("[*] Maintenance Step 1: Deleting test video 'xc3pa1a' from dm_6b187a19cbd92...")
-    try:
-        del_res = requests.delete("https://partner.api.dailymotion.com/rest/video/xc3pa1a", headers=headers, timeout=30)
-        print(f"    DELETE /rest/video/xc3pa1a -> HTTP {del_res.status_code}: {del_res.text[:200]}")
-        me_check = requests.get("https://partner.api.dailymotion.com/rest/me/videos?fields=id,title", headers=headers, timeout=30).json()
-        print(f"    Remaining videos on API root profile (/me): {len(me_check.get('list', []))}")
-    except Exception as e:
-        print(f"    [!] Error deleting xc3pa1a: {e}")
-
-    # 2. Fetch all videos from channel x30dwty
-    print(f"[*] Maintenance Step 2: Fetching videos from channel '{DM_CHANNEL_ID}' to backfill missing tags/descriptions...")
-    all_channel_videos = []
-    page = 1
-    while True:
-        url = (
-            f"https://partner.api.dailymotion.com/rest/user/{DM_CHANNEL_ID}/videos"
-            f"?fields=id,title,tags,description&limit=100&page={page}&sort=recent"
-        )
-        res = requests.get(url, headers=headers, timeout=30).json()
-        items = res.get("list", [])
-        all_channel_videos.extend(items)
-        if not res.get("has_more"):
-            break
-        page += 1
-
-    print(f"[*] Found {len(all_channel_videos)} videos on channel '{DM_CHANNEL_ID}'.")
-
-    updated_count = 0
-    skipped_count = 0
-    failed_count = 0
-
-    for v in all_channel_videos:
-        vid = v.get("id")
-        existing_tags = v.get("tags") or []
-        existing_desc = (v.get("description") or "").strip()
-
-        needs_tags = len(existing_tags) == 0
-        needs_hashtags = "#trending" not in existing_desc.lower()
-
-        if not needs_tags and not needs_hashtags:
-            skipped_count += 1
-            continue
-
-        update_payload = {}
-        if needs_tags:
-            update_payload["tags"] = ",".join(CHANNEL_DEFAULT_TAGS)
-
-        if needs_hashtags:
-            if not existing_desc or existing_desc.startswith("Enjoy this thrilling movie moment!"):
-                update_payload["description"] = CHANNEL_DEFAULT_DESCRIPTION
-            elif len(existing_desc) + 2 + len(CHANNEL_DEFAULT_DESCRIPTION) <= 3000:
-                update_payload["description"] = f"{existing_desc}\n\n{CHANNEL_DEFAULT_DESCRIPTION}"
-            else:
-                update_payload["description"] = CHANNEL_DEFAULT_DESCRIPTION
-
-        try:
-            edit_res = requests.post(
-                f"https://partner.api.dailymotion.com/rest/video/{vid}",
-                headers=headers,
-                data=update_payload,
-                timeout=30
-            ).json()
-            if edit_res.get("id") == vid:
-                updated_count += 1
-                print(f"    [OK] Updated {vid} (tags={needs_tags}, desc={needs_hashtags}): {v.get('title', '')[:60]}")
-            else:
-                failed_count += 1
-                print(f"    [!] Failed updating {vid}: {str(edit_res)[:200]}")
-        except Exception as e:
-            failed_count += 1
-            print(f"    [!] Exception updating {vid}: {e}")
-
-        time.sleep(0.15)
-
-    print(f"[OK] Maintenance Summary: updated={updated_count}, skipped_already_ok={skipped_count}, failed={failed_count}")
-    return failed_count == 0
-
-
-def process_next_comedy_video():
-    """Main runner: finds next unposted video in chronological order and publishes to target channel & playlist."""
     print("=" * 60)
-    print(f"😂 COMEDY SHOW AUTOMATION -> Channel: {DM_CHANNEL_ID} | Playlist: {DM_PLAYLIST_ID}")
+    print(f"🎬 {cfg['label']} AUTOMATION -> Channel: {DM_CHANNEL_ID} | Playlist: {playlist_name} ({playlist_id})")
+    print(f"[*] Source: {cfg['channel_url']}")
     print(f"[*] Time (UTC): {datetime.datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}")
     print("=" * 60)
 
@@ -514,14 +438,7 @@ def process_next_comedy_video():
         print("[!] Dailymotion API authentication failed!")
         return False
 
-    history_data = load_history_data()
-    if history_data.get("run_maintenance_only"):
-        print("[*] Running one-time cleanup & backfill maintenance (skipping scheduled upload this run)...")
-        maint_ok = run_maintenance_cleanup_and_backfill(tokens)
-        history = set(history_data.get("posted_ids", []))
-        save_history(history, extra={"run_maintenance_only": False, "backfill_v1_done": maint_ok})
-        return True
-
+    history_data = load_history_data(history_file)
     cookies_path = prepare_yt_cookies()
     if cookies_path:
         print("[*] YT_COOKIES detected and loaded for yt-dlp authentication.")
@@ -529,18 +446,18 @@ def process_next_comedy_video():
         print("[!] YT_COOKIES not set.")
 
     try:
-        history = load_history()
-        print(f"[*] Total previously posted comedy videos: {len(history)}")
+        history = set(history_data.get("posted_ids", []))
+        print(f"[*] Total previously posted videos ({profile_name}): {len(history)}")
 
-        videos = fetch_channel_videos_oldest_first(cookies_path)
+        videos = fetch_channel_videos_oldest_first(cfg["channel_url"], cookies_path)
         if not videos:
             print("[!] No videos fetched from channel.")
             return False
 
         unposted = [v for v in videos if v["id"] not in history]
         if not unposted:
-            print("[!] All videos from this channel have been posted!")
-            return False
+            print(f"[!] All videos from {cfg['channel_url']} have been posted!")
+            return True
 
         target = unposted[0]
         print(f"[*] Next Chronological Video: [{target['id']}] {target['title']}")
@@ -550,7 +467,7 @@ def process_next_comedy_video():
             print("[!] Could not download video.")
             return False
 
-        title = format_clean_title(target["title"])
+        title = format_clean_title(target["title"], cfg)
         print(f"[*] Title: {title}")
         print(f"[*] Applying copied Description & {len(CHANNEL_DEFAULT_TAGS)} Tags from channel {DM_CHANNEL_ID}")
 
@@ -558,10 +475,10 @@ def process_next_comedy_video():
         dm_id = upload_to_dailymotion_channel(video_path, title, tokens)
 
         if dm_id:
-            add_video_to_playlist(dm_id, tokens)
+            add_video_to_playlist(dm_id, playlist_id, playlist_name, tokens)
             history.add(target["id"])
-            save_history(history)
-            print(f"[OK] History updated. Video ID '{target['id']}' marked as posted (DM: {dm_id}).")
+            save_history(history_file, history)
+            print(f"[OK] History updated in {os.path.basename(history_file)}. Video '{target['id']}' -> DM '{dm_id}'.")
             success = True
         else:
             print(f"[!] Dailymotion upload did NOT succeed; NOT marking '{target['id']}' as posted.")
@@ -580,6 +497,10 @@ def process_next_comedy_video():
 
 
 if __name__ == "__main__":
-    ok = process_next_comedy_video()
+    parser = argparse.ArgumentParser(description="Automated YouTube-to-Dailymotion Channel Sync")
+    parser.add_argument("--profile", default=os.getenv("SYNC_PROFILE", "comedy"), choices=list(PROFILES.keys()))
+    args = parser.parse_args()
+
+    ok = process_next_video(args.profile)
     if not ok:
         sys.exit(1)
