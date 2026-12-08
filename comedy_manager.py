@@ -16,6 +16,7 @@ import subprocess
 import datetime
 import re
 import base64
+import time
 import requests
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -93,24 +94,30 @@ def cleanup_yt_cookies():
         pass
 
 
-def load_history() -> set:
+def load_history_data() -> dict:
     if os.path.exists(HISTORY_FILE):
         try:
             with open(HISTORY_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                return set(data.get("posted_ids", []))
+                return json.load(f)
         except Exception:
-            return set()
-    return set()
+            pass
+    return {"posted_ids": []}
 
 
-def save_history(posted_ids: set):
+def load_history() -> set:
+    return set(load_history_data().get("posted_ids", []))
+
+
+def save_history(posted_ids: set, extra: dict | None = None):
+    payload = {
+        "posted_ids": list(posted_ids),
+        "last_updated": str(datetime.datetime.now()),
+        "total_posted": len(posted_ids)
+    }
+    if extra:
+        payload.update(extra)
     with open(HISTORY_FILE, "w", encoding="utf-8") as f:
-        json.dump({
-            "posted_ids": list(posted_ids),
-            "last_updated": str(datetime.datetime.now()),
-            "total_posted": len(posted_ids)
-        }, f, indent=2)
+        json.dump(payload, f, indent=2)
 
 
 def fetch_channel_videos_oldest_first(cookies_path: str | None = None) -> list:
@@ -402,6 +409,98 @@ def upload_to_dailymotion_channel(file_path: str, title: str, tokens: dict) -> s
     return None
 
 
+def run_maintenance_cleanup_and_backfill(tokens: dict) -> bool:
+    """
+    One-time maintenance:
+    1. Deletes accidental test video 'xc3pa1a' from dm_6b187a19cbd92.
+    2. Backfills saved channel tags & hashtags description onto all untagged videos in x30dwty.
+    """
+    rest_token = tokens.get("rest_token")
+    if not rest_token:
+        print("[!] Partner REST token missing for maintenance.")
+        return False
+
+    headers = {"Authorization": f"Bearer {rest_token}"}
+
+    # 1. Delete xc3pa1a from dm_6b187a19cbd92
+    print("[*] Maintenance Step 1: Deleting test video 'xc3pa1a' from dm_6b187a19cbd92...")
+    try:
+        del_res = requests.delete("https://partner.api.dailymotion.com/rest/video/xc3pa1a", headers=headers, timeout=30)
+        print(f"    DELETE /rest/video/xc3pa1a -> HTTP {del_res.status_code}: {del_res.text[:200]}")
+        me_check = requests.get("https://partner.api.dailymotion.com/rest/me/videos?fields=id,title", headers=headers, timeout=30).json()
+        print(f"    Remaining videos on API root profile (/me): {len(me_check.get('list', []))}")
+    except Exception as e:
+        print(f"    [!] Error deleting xc3pa1a: {e}")
+
+    # 2. Fetch all videos from channel x30dwty
+    print(f"[*] Maintenance Step 2: Fetching videos from channel '{DM_CHANNEL_ID}' to backfill missing tags/descriptions...")
+    all_channel_videos = []
+    page = 1
+    while True:
+        url = (
+            f"https://partner.api.dailymotion.com/rest/user/{DM_CHANNEL_ID}/videos"
+            f"?fields=id,title,tags,description&limit=100&page={page}&sort=recent"
+        )
+        res = requests.get(url, headers=headers, timeout=30).json()
+        items = res.get("list", [])
+        all_channel_videos.extend(items)
+        if not res.get("has_more"):
+            break
+        page += 1
+
+    print(f"[*] Found {len(all_channel_videos)} videos on channel '{DM_CHANNEL_ID}'.")
+
+    updated_count = 0
+    skipped_count = 0
+    failed_count = 0
+
+    for v in all_channel_videos:
+        vid = v.get("id")
+        existing_tags = v.get("tags") or []
+        existing_desc = (v.get("description") or "").strip()
+
+        needs_tags = len(existing_tags) == 0
+        needs_hashtags = "#trending" not in existing_desc.lower()
+
+        if not needs_tags and not needs_hashtags:
+            skipped_count += 1
+            continue
+
+        update_payload = {}
+        if needs_tags:
+            update_payload["tags"] = ",".join(CHANNEL_DEFAULT_TAGS)
+
+        if needs_hashtags:
+            if not existing_desc or existing_desc.startswith("Enjoy this thrilling movie moment!"):
+                update_payload["description"] = CHANNEL_DEFAULT_DESCRIPTION
+            elif len(existing_desc) + 2 + len(CHANNEL_DEFAULT_DESCRIPTION) <= 3000:
+                update_payload["description"] = f"{existing_desc}\n\n{CHANNEL_DEFAULT_DESCRIPTION}"
+            else:
+                update_payload["description"] = CHANNEL_DEFAULT_DESCRIPTION
+
+        try:
+            edit_res = requests.post(
+                f"https://partner.api.dailymotion.com/rest/video/{vid}",
+                headers=headers,
+                data=update_payload,
+                timeout=30
+            ).json()
+            if edit_res.get("id") == vid:
+                updated_count += 1
+                print(f"    [OK] Updated {vid} (tags={needs_tags}, desc={needs_hashtags}): {v.get('title', '')[:60]}")
+            else:
+                failed_count += 1
+                print(f"    [!] Failed updating {vid}: {str(edit_res)[:200]}")
+        except Exception as e:
+            failed_count += 1
+            print(f"    [!] Exception updating {vid}: {e}")
+
+        time.sleep(0.15)
+
+    print(f"[OK] Maintenance Summary: updated={updated_count}, skipped_already_ok={skipped_count}, failed={failed_count}")
+    return failed_count == 0
+
+
 def process_next_comedy_video():
     """Main runner: finds next unposted video in chronological order and publishes to target channel & playlist."""
     print("=" * 60)
@@ -414,6 +513,14 @@ def process_next_comedy_video():
     if not tokens:
         print("[!] Dailymotion API authentication failed!")
         return False
+
+    history_data = load_history_data()
+    if history_data.get("run_maintenance_only"):
+        print("[*] Running one-time cleanup & backfill maintenance (skipping scheduled upload this run)...")
+        maint_ok = run_maintenance_cleanup_and_backfill(tokens)
+        history = set(history_data.get("posted_ids", []))
+        save_history(history, extra={"run_maintenance_only": False, "backfill_v1_done": maint_ok})
+        return True
 
     cookies_path = prepare_yt_cookies()
     if cookies_path:
