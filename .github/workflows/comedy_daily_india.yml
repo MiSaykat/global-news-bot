@@ -1,9 +1,9 @@
-name: Indian Peak-Hour Comedy Show Publisher (5 Daily)
+name: Indian Peak-Hour Comedy Show Publisher (1 Daily)
 
 on:
   schedule:
-    # 13:30 UTC = 7:00 PM IST / 7:30 PM BST (1 Comedy Show video daily between 7-8 PM)
-    - cron: '30 13 * * *'
+    # 13:25 UTC = 6:55 PM IST / 7:25 PM BST (off-peak cron minute to prevent GitHub drops)
+    - cron: '25 13 * * *'
   workflow_dispatch: # Allows one-click manual run anytime
 
 jobs:
@@ -56,4 +56,10 @@ jobs:
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
           git add data/comedy_history.json
-          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update posted comedy show video history [skip ci]" && git push)
+          if ! git diff --quiet || ! git diff --staged --quiet; then
+            git commit -m "chore: update posted comedy show video history [skip ci]"
+            for i in 1 2 3; do
+              git pull --rebase --autostash origin main && git push && break
+              sleep 3
+            done
+          fi
