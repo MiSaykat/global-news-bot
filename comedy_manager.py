@@ -257,6 +257,133 @@ def download_video(video_info: dict, cookies_path: str | None = None) -> str | N
     return None
 
 
+def fetch_youtube_thumbnail(video_id: str) -> tuple[str | None, str | None]:
+    """
+    Downloads the highest-resolution YouTube thumbnail locally and returns (local_path, public_url).
+    Tries maxresdefault -> sddefault -> hqdefault.
+    """
+    thumb_path = os.path.join(TEMP_DIR, f"{video_id}_thumb.jpg")
+    candidates = [
+        f"https://i.ytimg.com/vi/{video_id}/maxresdefault.jpg",
+        f"https://i.ytimg.com/vi/{video_id}/sddefault.jpg",
+        f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
+    ]
+    for url in candidates:
+        try:
+            r = requests.get(url, timeout=15)
+            if r.status_code == 200 and len(r.content) > 5000:
+                with open(thumb_path, "wb") as f:
+                    f.write(r.content)
+                print(f"    [OK] Downloaded YouTube thumbnail ({len(r.content) // 1024} KB): {url}")
+                return thumb_path, url
+        except Exception:
+            continue
+    return None, None
+
+
+def prepend_thumbnail_intro(video_path: str, thumb_path: str, duration_sec: float = 0.5) -> str:
+    """
+    Prepends a brief (0.5s) still-frame clip of the YouTube thumbnail at 00:00 of the video
+    so the 00:00 frame in Dailymotion is always the exact YouTube thumbnail.
+    Returns path to the new MP4 (or original video_path if anything fails).
+    """
+    if not thumb_path or not os.path.exists(thumb_path):
+        return video_path
+
+    # Probe main video dimensions, fps, and audio presence
+    try:
+        probe_cmd = [
+            "ffprobe", "-v", "error",
+            "-show_entries", "stream=codec_type,width,height,r_frame_rate,sample_rate,channels",
+            "-of", "json", video_path
+        ]
+        probe_res = subprocess.run(probe_cmd, capture_output=True, text=True, timeout=30)
+        info = json.loads(probe_res.stdout)
+        streams = info.get("streams", [])
+        v_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
+        a_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
+        if not v_stream:
+            return video_path
+
+        width = int(v_stream.get("width") or 1280)
+        height = int(v_stream.get("height") or 720)
+        fps_str = v_stream.get("r_frame_rate") or "25/1"
+        sample_rate = int(a_stream.get("sample_rate") or 44100) if a_stream else 44100
+        has_audio = a_stream is not None
+    except Exception as e:
+        print(f"    [!] ffprobe failed ({e}), uploading original video without intro frame.")
+        return video_path
+
+    out_path = video_path.replace(".mp4", "_with_thumb.mp4")
+    intro_path = video_path.replace(".mp4", "_intro.mp4")
+    concat_list = video_path.replace(".mp4", "_concat.txt")
+
+    try:
+        # 1. Build matching 0.5s intro MP4 from thumbnail
+        vf = (
+            f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p"
+        )
+        intro_cmd = [
+            "ffmpeg", "-y",
+            "-loop", "1", "-t", str(duration_sec), "-i", thumb_path,
+        ]
+        if has_audio:
+            intro_cmd.extend([
+                "-f", "lavfi", "-t", str(duration_sec),
+                "-i", f"anullsrc=channel_layout=stereo:sample_rate={sample_rate}",
+            ])
+        intro_cmd.extend([
+            "-vf", vf,
+            "-r", fps_str,
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
+            "-pix_fmt", "yuv420p",
+        ])
+        if has_audio:
+            intro_cmd.extend(["-c:a", "aac", "-ar", str(sample_rate), "-ac", "2", "-shortest"])
+        intro_cmd.append(intro_path)
+
+        r1 = subprocess.run(intro_cmd, capture_output=True, text=True, timeout=120)
+        if r1.returncode != 0 or not os.path.exists(intro_path):
+            print(f"    [!] Thumbnail intro build failed: {r1.stderr[-250:]}")
+            return video_path
+
+        # 2. Concatenate intro + main video cleanly using filter_complex (avoids codec/timebase mismatch)
+        if has_audio:
+            fc = "[0:v:0][0:a:0][1:v:0][1:a:0]concat=n=2:v=1:a=1[v][a]"
+            map_args = ["-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac"]
+        else:
+            fc = "[0:v:0][1:v:0]concat=n=2:v=1:a=0[v]"
+            map_args = ["-map", "[v]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
+
+        concat_cmd = [
+            "ffmpeg", "-y",
+            "-i", intro_path,
+            "-i", video_path,
+            "-filter_complex", fc,
+            *map_args,
+            "-movflags", "+faststart",
+            out_path
+        ]
+        r2 = subprocess.run(concat_cmd, capture_output=True, text=True, timeout=900)
+        if r2.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 1024:
+            print(f"    [OK] Prepended {duration_sec}s YouTube thumbnail at 00:00 -> {os.path.getsize(out_path) / (1024*1024):.1f} MB")
+            return out_path
+        else:
+            print(f"    [!] Concat failed ({r2.stderr[-250:]}), using original video.")
+            return video_path
+    except Exception as e:
+        print(f"    [!] Thumbnail prepend exception ({e}), using original video.")
+        return video_path
+    finally:
+        for tmp in (intro_path, concat_list):
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except Exception:
+                pass
+
+
 def format_clean_title(title: str, profile_cfg: dict) -> str:
     """Formats clean, high-CTR title matching the profile configuration."""
     clean = re.sub(r'[\uFEFF\u200B-\u200D]', '', title)
@@ -358,11 +485,11 @@ def add_video_to_playlist(video_id: str, playlist_id: str, playlist_name: str, t
 
 
 def upload_to_dailymotion_channel(
-    file_path: str, title: str, description: str, tags: list, tokens: dict
+    file_path: str, title: str, description: str, tags: list, tokens: dict, thumbnail_url: str | None = None
 ) -> str | None:
     """
     Uploads video directly to target channel x30dwty (Boxoffice Movie Scenes)
-    with the profile-specific Description, Tags, and Category.
+    with the profile-specific Description, Tags, Category, and optional thumbnail_url.
     """
     file_size_mb = os.path.getsize(file_path) / (1024 * 1024)
 
@@ -389,7 +516,13 @@ def upload_to_dailymotion_channel(
                             "published": "true",
                             "is_created_for_kids": "false"
                         }
+                        if thumbnail_url:
+                            payload["thumbnail_url"] = thumbnail_url
                         pub = requests.post(create_url, headers=headers, data=payload, timeout=30).json()
+                        if "id" not in pub and thumbnail_url and "thumbnail" in str(pub).lower():
+                            # Retry cleanly without thumbnail_url if account restricts custom thumbnail URL
+                            payload.pop("thumbnail_url", None)
+                            pub = requests.post(create_url, headers=headers, data=payload, timeout=30).json()
                         if "id" in pub:
                             dm_id = pub["id"]
                             print(f"[SUCCESS] Video Published to channel '{DM_CHANNEL_ID}': https://www.dailymotion.com/video/{dm_id}")
@@ -496,6 +629,10 @@ def process_next_video(profile_name: str = "comedy") -> bool:
             print("[!] Could not download video.")
             return False
 
+        # Fetch YouTube thumbnail and prepend 0.5s frame at 00:00
+        thumb_path, thumb_url = fetch_youtube_thumbnail(target["id"])
+        final_video_path = prepend_thumbnail_intro(video_path, thumb_path, duration_sec=0.5)
+
         title = format_clean_title(target["title"], cfg)
         description = cfg["description"]
         tags = cfg["tags"]
@@ -503,7 +640,7 @@ def process_next_video(profile_name: str = "comedy") -> bool:
         print(f"[*] Applying {len(tags)} tags & description configured for profile '{profile_name}'")
 
         print(f"\n[*] Publishing to Dailymotion channel {DM_CHANNEL_ID}...")
-        dm_id = upload_to_dailymotion_channel(video_path, title, description, tags, tokens)
+        dm_id = upload_to_dailymotion_channel(final_video_path, title, description, tags, tokens, thumbnail_url=thumb_url)
 
         if dm_id:
             add_video_to_playlist(dm_id, playlist_id, playlist_name, tokens)
@@ -515,12 +652,13 @@ def process_next_video(profile_name: str = "comedy") -> bool:
             print(f"[!] Dailymotion upload did NOT succeed; NOT marking '{target['id']}' as posted.")
             success = False
 
-        try:
-            if os.path.exists(video_path):
-                os.remove(video_path)
-                print("[*] Cleaned up temporary video file.")
-        except Exception:
-            pass
+        for tmp_file in {video_path, final_video_path, thumb_path}:
+            try:
+                if tmp_file and os.path.exists(tmp_file):
+                    os.remove(tmp_file)
+            except Exception:
+                pass
+        print("[*] Cleaned up temporary files.")
 
         return success
     finally:
